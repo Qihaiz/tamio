@@ -113,6 +113,21 @@ struct ChatGPTPlanAccount: Codable, Sendable, Equatable {
     var needsRefresh: Bool { expiresAt.timeIntervalSinceNow < 120 }
 }
 
+/// One-shot flag safe to touch from the listener queue (Swift 6 rejects a
+/// captured `var` mutated in concurrently-executing code).
+private final class ChatGPTPlanResumeOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed = false
+    /// Returns true the first time it is called, false afterwards.
+    func claim() -> Bool {
+        lock.withLock {
+            guard !claimed else { return false }
+            claimed = true
+            return true
+        }
+    }
+}
+
 // MARK: - Loopback Callback Listener
 
 /// A tiny HTTP server on 127.0.0.1 that serves one purpose: catching the
@@ -161,21 +176,21 @@ private final class ChatGPTPlanLoopbackServer: @unchecked Sendable {
             self?.handle(connection)
         }
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int, Error>) in
-            // State updates arrive serialized on the listener's queue, so
-            // this flag cannot race — but the continuation must still be
-            // resumed exactly once even if .ready is followed by .failed.
-            var didResume = false
+            // State updates arrive on the listener's queue, so the
+            // continuation must be resumed exactly once even if .ready is
+            // followed by .failed. A lock-guarded flag is used because a
+            // captured var cannot be mutated in concurrently-executing code.
+            let didResume = ChatGPTPlanResumeOnce()
             listener.stateUpdateHandler = { state in
-                guard !didResume else { return }
                 switch state {
                 case .ready:
-                    didResume = true
+                    guard didResume.claim() else { return }
                     continuation.resume(returning: Int(listener.port?.rawValue ?? 0))
                 case .failed(let error):
-                    didResume = true
+                    guard didResume.claim() else { return }
                     continuation.resume(throwing: error)
                 case .cancelled:
-                    didResume = true
+                    guard didResume.claim() else { return }
                     continuation.resume(throwing: CancellationError())
                 default:
                     break
@@ -305,10 +320,22 @@ private final class ChatGPTPlanLoopbackServer: @unchecked Sendable {
     }
 }
 
+/// Non-isolated Safari delegate: forwards "user closed the browser" onto the MainActor manager.
+/// A @MainActor type cannot conform to SFSafariViewControllerDelegate directly (Swift 6 data-race error).
+private final class ChatGPTPlanSafariDelegate: NSObject, SFSafariViewControllerDelegate {
+    weak var manager: ChatGPTPlanAuthManager?
+
+    func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
+        Task { @MainActor [weak manager] in
+            manager?.safariDidFinish()
+        }
+    }
+}
+
 // MARK: - Sign-In Manager
 
 @MainActor
-final class ChatGPTPlanAuthManager: NSObject, ObservableObject, SFSafariViewControllerDelegate {
+final class ChatGPTPlanAuthManager: NSObject, ObservableObject {
     static let shared = ChatGPTPlanAuthManager()
 
     // MARK: Published state (for the AI Providers UI)
@@ -343,15 +370,24 @@ final class ChatGPTPlanAuthManager: NSObject, ObservableObject, SFSafariViewCont
     private let session: URLSession
 
     private var safariViewController: SFSafariViewController?
+    private let safariDelegate = ChatGPTPlanSafariDelegate()
     /// The task waiting on the loopback callback. The Safari delegate
     /// cancels it when the user closes the browser, so sign-in ends
     /// at once instead of waiting out the 120s timeout.
     private var signInWaitTask: Task<ChatGPTPlanLoopbackServer.Callback, Error>?
     private var jwksCache: (keys: [[String: Any]], fetchedAt: Date)?
 
-    override init(session: URLSession = .shared) {
+    override init() {
+        self.session = .shared
+        super.init()
+        safariDelegate.manager = self
+        account = loadAccount()
+    }
+
+    init(session: URLSession) {
         self.session = session
         super.init()
+        safariDelegate.manager = self
         account = loadAccount()
     }
 
@@ -513,7 +549,7 @@ final class ChatGPTPlanAuthManager: NSObject, ObservableObject, SFSafariViewCont
             }
 
             let safari = SFSafariViewController(url: authorize)
-            safari.delegate = self
+            safari.delegate = safariDelegate
             safariViewController = safari
             guard let presenter = Self.topViewController() else {
                 throw ChatGPTPlanError.listenerFailed("could not present the sign-in browser")
@@ -606,7 +642,7 @@ final class ChatGPTPlanAuthManager: NSObject, ObservableObject, SFSafariViewCont
         }
     }
 
-    func safariViewControllerDidFinish(_ controller: SFSafariViewController) {
+    func safariDidFinish() {
         // The user closed the browser: abandon the pending callback wait.
         signInWaitTask?.cancel()
         safariViewController = nil
