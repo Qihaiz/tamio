@@ -182,6 +182,17 @@ nonisolated struct RemoteLLMClient: Sendable {
                 onReasoningDelta: onReasoningDelta,
                 onTextDelta: onTextDelta
             )
+        case .openAIResponses:
+            return try await streamResponses(
+                config: config,
+                model: trimmedModel,
+                systemPrompt: systemPrompt,
+                messages: messages,
+                tools: tools,
+                maxTokens: maxTokens,
+                onReasoningDelta: onReasoningDelta,
+                onTextDelta: onTextDelta
+            )
         case .anthropicMessages:
             return try await streamAnthropic(
                 config: config,
@@ -377,6 +388,263 @@ nonisolated struct RemoteLLMClient: Sendable {
             guard let slot = toolSlots[idx], !slot.name.isEmpty else { return nil }
             let args = slot.args.trimmingCharacters(in: .whitespacesAndNewlines)
             return LLMToolCall(id: slot.id, name: slot.name, argumentsJSON: args.isEmpty ? "{}" : args)
+        }
+
+        return LLMResponseTurn(text: fullText, reasoning: fullReasoning, toolCalls: orderedCalls)
+    }
+
+    // MARK: - OpenAI Responses API via ChatGPT Plan (SSE)
+
+    /// Streams a Responses API request with the ChatGPT plan access token.
+    /// Plan tokens are refreshed first when they are about to expire, and a
+    /// 401 retries exactly once with a freshly refreshed token. The scope
+    /// check happens up front so a missing plan grant fails with a clear
+    /// message instead of a bare 401/403 from the API.
+    private func streamResponses(
+        config: AIProviderConfig,
+        model: String,
+        systemPrompt: String,
+        messages: [LLMConversationTurn],
+        tools: [LLMToolSchema],
+        maxTokens: Int?,
+        onReasoningDelta: (@Sendable (String) async -> Void)?,
+        onTextDelta: @escaping @Sendable (String) async -> Void
+    ) async throws -> LLMResponseTurn {
+        let token = try await ChatGPTPlanAuthManager.shared.validAccessToken()
+        do {
+            return try await runResponsesStream(
+                config: config,
+                model: model,
+                token: token,
+                systemPrompt: systemPrompt,
+                messages: messages,
+                tools: tools,
+                maxTokens: maxTokens,
+                onReasoningDelta: onReasoningDelta,
+                onTextDelta: onTextDelta
+            )
+        } catch let error as RemoteLLMError {
+            guard case .httpError(let code, _) = error, code == 401 else {
+                throw error
+            }
+            let refreshed = try await ChatGPTPlanAuthManager.shared.refreshAccessToken()
+            return try await runResponsesStream(
+                config: config,
+                model: model,
+                token: refreshed,
+                systemPrompt: systemPrompt,
+                messages: messages,
+                tools: tools,
+                maxTokens: maxTokens,
+                onReasoningDelta: onReasoningDelta,
+                onTextDelta: onTextDelta
+            )
+        }
+    }
+
+    private func runResponsesStream(
+        config: AIProviderConfig,
+        model: String,
+        token: String,
+        systemPrompt: String,
+        messages: [LLMConversationTurn],
+        tools: [LLMToolSchema],
+        maxTokens: Int?,
+        onReasoningDelta: (@Sendable (String) async -> Void)?,
+        onTextDelta: @escaping @Sendable (String) async -> Void
+    ) async throws -> LLMResponseTurn {
+        guard let url = AIURLBuilder.endpointURL(
+            baseURL: config.baseURL,
+            appendV1: config.appendV1Suffix,
+            path: "responses"
+        ) else {
+            throw RemoteLLMError.invalidURL(config.baseURL)
+        }
+
+        // Responses API input items. Assistant tool calls become
+        // function_call items and their results become
+        // function_call_output items with the same call_id, so a
+        // multi-round conversation keeps its call history intact.
+        var inputItems: [[String: Any]] = []
+        for turn in messages {
+            switch turn {
+            case .user(let text):
+                inputItems.append(["role": "user", "content": text])
+            case .assistant(let text, let toolCalls):
+                if !text.isEmpty {
+                    inputItems.append(["role": "assistant", "content": text])
+                } else if toolCalls.isEmpty {
+                    inputItems.append(["role": "assistant", "content": ""])
+                }
+                for call in toolCalls {
+                    inputItems.append([
+                        "type": "function_call",
+                        "call_id": call.id,
+                        "name": call.name,
+                        "arguments": call.argumentsJSON,
+                    ])
+                }
+            case .toolResult(let toolCallId, _, let content):
+                inputItems.append([
+                    "type": "function_call_output",
+                    "call_id": toolCallId,
+                    "output": content,
+                ])
+            }
+        }
+
+        // store:false is required for this flow: plan usage must not keep
+        // the conversation on OpenAI's side.
+        var payload: [String: Any] = [
+            "model": model,
+            "instructions": systemPrompt,
+            "input": inputItems,
+            "store": false,
+            "stream": true,
+        ]
+        if let maxTokens {
+            payload["max_output_tokens"] = maxTokens
+        }
+        if !tools.isEmpty {
+            payload["tools"] = tools.map { tool -> [String: Any] in
+                [
+                    "type": "function",
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": tool.inputSchemaObject(),
+                ]
+            }
+            payload["tool_choice"] = "auto"
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 300
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if let ua = config.customUserAgent?.trimmingCharacters(in: .whitespacesAndNewlines), !ua.isEmpty {
+            request.setValue(ua, forHTTPHeaderField: "User-Agent")
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw RemoteLLMError.invalidResponse
+        }
+        guard (200 ..< 300).contains(http.statusCode) else {
+            let errorBody = try await collectBody(from: bytes)
+            throw RemoteLLMError.httpError(
+                statusCode: http.statusCode,
+                message: AIProviderStore.extractErrorMessage(from: errorBody)
+            )
+        }
+
+        var fullText = ""
+        var fullReasoning = ""
+        // Keyed by the Responses item id; a function call's arguments
+        // arrive in deltas and are finalized by output_item.done.
+        var toolSlots: [String: (callID: String, name: String, args: String)] = [:]
+        var slotOrder: [String] = []
+
+        func slot(for itemID: String) -> (callID: String, name: String, args: String) {
+            if let existing = toolSlots[itemID] { return existing }
+            slotOrder.append(itemID)
+            return (callID: "call_\(itemID)", name: "", args: "")
+        }
+
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix("data:") else { continue }
+            let dataStr = trimmed.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            if dataStr == "[DONE]" { break }
+            guard let data = dataStr.data(using: .utf8),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let eventType = json["type"] as? String
+            else {
+                continue
+            }
+
+            switch eventType {
+            case "response.output_text.delta":
+                if let delta = json["delta"] as? String, !delta.isEmpty {
+                    fullText += delta
+                    await onTextDelta(delta)
+                }
+            case "response.reasoning_summary_text.delta":
+                if let delta = json["delta"] as? String, !delta.isEmpty {
+                    fullReasoning += delta
+                    await onReasoningDelta?(delta)
+                }
+            case "response.function_call_arguments.delta":
+                if let itemID = json["item_id"] as? String,
+                   let delta = json["delta"] as? String
+                {
+                    var current = slot(for: itemID)
+                    current.args += delta
+                    toolSlots[itemID] = current
+                }
+            case "response.output_item.added":
+                if let item = json["item"] as? [String: Any],
+                   (item["type"] as? String) == "function_call",
+                   let itemID = item["id"] as? String
+                {
+                    var current = slot(for: itemID)
+                    if let callID = item["call_id"] as? String, !callID.isEmpty {
+                        current.callID = callID
+                    }
+                    if let name = item["name"] as? String, !name.isEmpty {
+                        current.name = name
+                    }
+                    if let args = item["arguments"] as? String {
+                        current.args = args
+                    }
+                    toolSlots[itemID] = current
+                }
+            case "response.output_item.done":
+                if let item = json["item"] as? [String: Any],
+                   (item["type"] as? String) == "function_call",
+                   let itemID = item["id"] as? String
+                {
+                    var current = slot(for: itemID)
+                    if let callID = item["call_id"] as? String, !callID.isEmpty {
+                        current.callID = callID
+                    }
+                    if let name = item["name"] as? String, !name.isEmpty {
+                        current.name = name
+                    }
+                    if let args = item["arguments"] as? String, !args.isEmpty {
+                        current.args = args
+                    }
+                    toolSlots[itemID] = current
+                }
+            case "response.failed":
+                if let response = json["response"] as? [String: Any],
+                   let error = response["error"] as? [String: Any]
+                {
+                    let code = (error["code"] as? String) ?? "response_failed"
+                    let message = (error["message"] as? String) ?? "The ChatGPT plan request failed."
+                    if code == "subscription_sharing_usage_limit_exceeded"
+                        || code == "subscription_sharing_usage_unavailable"
+                    {
+                        throw RemoteLLMError.httpError(
+                            statusCode: 429,
+                            message: "ChatGPT plan usage limit reached for this app. Raise the weekly cap in ChatGPT Settings → Usage, or try again later. (\(code))"
+                        )
+                    }
+                    throw RemoteLLMError.httpError(statusCode: 500, message: "\(code): \(message)")
+                }
+                throw RemoteLLMError.httpError(statusCode: 500, message: "The ChatGPT plan request failed.")
+            default:
+                break
+            }
+        }
+
+        let orderedCalls = slotOrder.compactMap { itemID -> LLMToolCall? in
+            guard let slot = toolSlots[itemID], !slot.name.isEmpty else { return nil }
+            let args = slot.args.trimmingCharacters(in: .whitespacesAndNewlines)
+            return LLMToolCall(id: slot.callID, name: slot.name, argumentsJSON: args.isEmpty ? "{}" : args)
         }
 
         return LLMResponseTurn(text: fullText, reasoning: fullReasoning, toolCalls: orderedCalls)

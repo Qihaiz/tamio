@@ -16,7 +16,7 @@ extension AIProviderKind {
     /// Vector asset name inside `Assets.xcassets/AIProviders`.
     var assetImageName: String {
         switch self {
-        case .openAI, .openAICompatible: "ai-provider-openai"
+        case .openAI, .openAICompatible, .chatGPTPlan: "ai-provider-openai"
         case .anthropic: "ai-provider-claude"
         case .anthropicCompatible: "ai-provider-anthropic"
         case .gemini: "ai-provider-gemini"
@@ -33,7 +33,7 @@ extension AIProviderKind {
         switch self {
         case .anthropic, .gemini, .deepSeek:
             false
-        case .openAI, .openRouter, .magpie, .xAI, .ollama, .openAICompatible, .anthropicCompatible:
+        case .openAI, .openRouter, .magpie, .xAI, .ollama, .openAICompatible, .anthropicCompatible, .chatGPTPlan:
             true
         }
     }
@@ -42,6 +42,7 @@ extension AIProviderKind {
     var brandColor: Color {
         switch self {
         case .openAI: Color(red: 0.06, green: 0.64, blue: 0.50)
+        case .chatGPTPlan: Color(red: 0.06, green: 0.64, blue: 0.50)
         case .anthropic: Color(red: 0.85, green: 0.47, blue: 0.34)
         case .gemini: Color(red: 0.26, green: 0.52, blue: 0.96)
         case .deepSeek: Color(red: 0.30, green: 0.42, blue: 1.00)
@@ -57,6 +58,7 @@ extension AIProviderKind {
     var badgeForegroundColor: Color {
         switch self {
         case .openAI: Color(red: 0.06, green: 0.64, blue: 0.50)
+        case .chatGPTPlan: Color(red: 0.06, green: 0.64, blue: 0.50)
         case .openRouter: Color(red: 0.39, green: 0.40, blue: 0.95)
         case .magpie: Color(red: 0.14, green: 0.46, blue: 0.82)
         case .openAICompatible: .teal

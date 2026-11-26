@@ -164,6 +164,9 @@ enum ApplePrivateCloudComputeStatus: Equatable, Sendable {
 nonisolated enum AIWireFormat: String, Codable, Hashable, Sendable {
     case openAIChatCompletions
     case anthropicMessages
+    /// OpenAI Responses API, driven by a ChatGPT plan access token from
+    /// Sign in with ChatGPT. Plan tokens do not work on Chat Completions.
+    case openAIResponses
 }
 
 // MARK: - Provider Kind
@@ -179,6 +182,10 @@ nonisolated enum AIProviderKind: String, Codable, CaseIterable, Identifiable, Ha
     case ollama
     case openAICompatible
     case anthropicCompatible
+    /// ChatGPT plan usage via Sign in with ChatGPT (official open-source
+    /// flow). No API key: the ChatGPT Plan sign-in supplies the token and
+    /// the Responses API does the inference.
+    case chatGPTPlan
 
     var id: String { rawValue }
 
@@ -194,6 +201,7 @@ nonisolated enum AIProviderKind: String, Codable, CaseIterable, Identifiable, Ha
         case .ollama: String(localized: "Ollama (Local)")
         case .openAICompatible: String(localized: "OpenAI Compatible")
         case .anthropicCompatible: String(localized: "Anthropic Compatible")
+        case .chatGPTPlan: String(localized: "ChatGPT Plan")
         }
     }
 
@@ -209,6 +217,7 @@ nonisolated enum AIProviderKind: String, Codable, CaseIterable, Identifiable, Ha
         case .ollama: String(localized: "LAN / self-hosted")
         case .openAICompatible: String(localized: "Custom /v1 endpoint")
         case .anthropicCompatible: String(localized: "Custom Messages API")
+        case .chatGPTPlan: String(localized: "ChatGPT Team / Plus / Pro · Sign in with ChatGPT")
         }
     }
 
@@ -224,6 +233,7 @@ nonisolated enum AIProviderKind: String, Codable, CaseIterable, Identifiable, Ha
         case .ollama: "desktopcomputer"
         case .openAICompatible: "server.rack"
         case .anthropicCompatible: "slider.horizontal.3"
+        case .chatGPTPlan: "person.crop.circle.badge.checkmark"
         }
     }
 
@@ -239,6 +249,7 @@ nonisolated enum AIProviderKind: String, Codable, CaseIterable, Identifiable, Ha
         case .ollama: .secondary
         case .openAICompatible: .cyan
         case .anthropicCompatible: .pink
+        case .chatGPTPlan: .green
         }
     }
 
@@ -246,6 +257,7 @@ nonisolated enum AIProviderKind: String, Codable, CaseIterable, Identifiable, Ha
         switch wireFormat {
         case .openAIChatCompletions: "OpenAI API"
         case .anthropicMessages: "Anthropic API"
+        case .openAIResponses: "Responses API"
         }
     }
 
@@ -253,6 +265,8 @@ nonisolated enum AIProviderKind: String, Codable, CaseIterable, Identifiable, Ha
         switch self {
         case .anthropic, .anthropicCompatible:
             return .anthropicMessages
+        case .chatGPTPlan:
+            return .openAIResponses
         case .openAI, .gemini, .deepSeek, .openRouter, .magpie, .xAI, .ollama, .openAICompatible:
             return .openAIChatCompletions
         }
@@ -270,6 +284,7 @@ nonisolated enum AIProviderKind: String, Codable, CaseIterable, Identifiable, Ha
         case .ollama: "http://localhost:11434/v1"
         case .openAICompatible: "https://api.openai.com/v1"
         case .anthropicCompatible: "https://api.anthropic.com/v1"
+        case .chatGPTPlan: "https://api.openai.com/v1"
         }
     }
 
@@ -283,7 +298,7 @@ nonisolated enum AIProviderKind: String, Codable, CaseIterable, Identifiable, Ha
     }
 
     var requiresAPIKey: Bool {
-        self != .ollama && self != .magpie
+        self != .ollama && self != .magpie && self != .chatGPTPlan
     }
 
     var defaultAuthToken: String? {
@@ -317,6 +332,10 @@ nonisolated enum AIProviderKind: String, Codable, CaseIterable, Identifiable, Ha
             ["gpt-4.1-mini", "gpt-4o-mini", "deepseek-chat"]
         case .anthropicCompatible:
             ["claude-sonnet-4-20250514", "claude-3-5-haiku-latest"]
+        case .chatGPTPlan:
+            // Starting suggestions only: the real catalog comes from
+            // GET /v1/models with the plan token (see fetchModels).
+            ["gpt-5", "gpt-5-mini", "gpt-5-nano"]
         }
     }
 
@@ -560,9 +579,37 @@ final class AIProviderStore {
     }
 
     func hasCredential(for config: AIProviderConfig) -> Bool {
+        if config.kind == .chatGPTPlan {
+            // No API key exists for this kind: the credential is the
+            // ChatGPT Plan sign-in, and it only counts when plan usage
+            // was actually granted for the account.
+            return ChatGPTPlanAuthManager.shared.isSignedIn
+                && ChatGPTPlanAuthManager.shared.planUsageEnabled
+        }
         if !config.kind.requiresAPIKey { return true }
         guard let key = apiKey(for: config.id) else { return false }
         return !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    // MARK: - ChatGPT Plan Provider
+
+    func chatGPTPlanProvider() -> AIProviderConfig? {
+        providers.first { $0.kind == .chatGPTPlan }
+    }
+
+    /// Creates the ChatGPT Plan provider the first time a ChatGPT account
+    /// signs in, or returns the existing one. There is at most one: the
+    /// sign-in, not a config row, identifies the account.
+    @discardableResult
+    func ensureChatGPTPlanProvider() -> AIProviderConfig {
+        if let existing = chatGPTPlanProvider() { return existing }
+        let config = AIProviderConfig(
+            name: AIProviderKind.chatGPTPlan.displayName,
+            kind: .chatGPTPlan
+        )
+        providers.append(config)
+        persist()
+        return config
     }
 
     // MARK: - Mutations
@@ -674,6 +721,9 @@ final class AIProviderStore {
     // MARK: - Model Discovery & Connection Test
 
     func fetchModels(for config: AIProviderConfig, apiKeyOverride: String? = nil) async throws -> [String] {
+        if config.kind == .chatGPTPlan {
+            return try await fetchChatGPTPlanModels(for: config)
+        }
         let effectiveKey = (apiKeyOverride ?? apiKey(for: config.id))?
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -707,8 +757,96 @@ final class AIProviderStore {
         return models
     }
 
+    /// The plan model catalog: GET /v1/models with the plan access token.
+    /// The response is NOT the standard API shape — it is
+    /// `{ "models": [{ "slug", "display_name", "visibility" }] }` in
+    /// server order, and only `visibility == "list"` entries belong in a
+    /// picker. A standard `{ "data": [{ "id" }] }` shape is accepted as a
+    /// fallback so a future response shape does not break the picker.
+    private func fetchChatGPTPlanModels(for config: AIProviderConfig) async throws -> [String] {
+        let token = try await ChatGPTPlanAuthManager.shared.validAccessToken()
+        guard let url = AIURLBuilder.endpointURL(
+            baseURL: config.baseURL,
+            appendV1: config.appendV1Suffix,
+            path: "models"
+        ) else {
+            throw RemoteLLMError.invalidURL(config.baseURL)
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 20
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw RemoteLLMError.invalidResponse
+        }
+        guard (200 ..< 300).contains(http.statusCode) else {
+            let body = String(data: data, encoding: .utf8) ?? ""
+            throw RemoteLLMError.httpError(statusCode: http.statusCode, message: Self.extractErrorMessage(from: body))
+        }
+        let models = Self.parseChatGPTPlanModels(from: data)
+        if let idx = providers.firstIndex(where: { $0.id == config.id }), !models.isEmpty {
+            providers[idx].availableModels = models
+            persist()
+        }
+        return models
+    }
+
+    nonisolated static func parseChatGPTPlanModels(from data: Data) -> [String] {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return []
+        }
+        if let items = json["models"] as? [[String: Any]] {
+            return items.compactMap { item -> String? in
+                guard let slug = item["slug"] as? String, !slug.isEmpty else { return nil }
+                if let visibility = item["visibility"] as? String, visibility != "list" {
+                    return nil
+                }
+                return slug
+            }
+        }
+        return parseModelIDs(from: data)
+    }
+
     func testConnection(for config: AIProviderConfig, apiKeyOverride: String? = nil) async -> AIProviderTestResult {
         let start = ContinuousClock.now
+        if config.kind == .chatGPTPlan {
+            guard ChatGPTPlanAuthManager.shared.isSignedIn else {
+                return AIProviderTestResult(
+                    succeeded: false,
+                    latencyMs: 0,
+                    message: String(localized: "Sign in with ChatGPT first."),
+                    discoveredModels: []
+                )
+            }
+            guard ChatGPTPlanAuthManager.shared.planUsageEnabled else {
+                return AIProviderTestResult(
+                    succeeded: false,
+                    latencyMs: 0,
+                    message: String(localized: "ChatGPT plan use isn’t enabled for this account."),
+                    discoveredModels: []
+                )
+            }
+            do {
+                let models = try await fetchModels(for: config)
+                let ms = elapsedMilliseconds(since: start)
+                return AIProviderTestResult(
+                    succeeded: true,
+                    latencyMs: ms,
+                    message: models.isEmpty
+                        ? String(localized: "Connected")
+                        : String(localized: "Connected · \(models.count) models available"),
+                    discoveredModels: models
+                )
+            } catch {
+                return AIProviderTestResult(
+                    succeeded: false,
+                    latencyMs: elapsedMilliseconds(since: start),
+                    message: error.localizedDescription,
+                    discoveredModels: []
+                )
+            }
+        }
         let effectiveKey = (apiKeyOverride ?? apiKey(for: config.id))?
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -798,7 +936,7 @@ final class AIProviderStore {
         let effectiveToken = (trimmedKey?.isEmpty == false) ? trimmedKey : config.kind.defaultAuthToken
 
         switch config.kind.wireFormat {
-        case .openAIChatCompletions:
+        case .openAIChatCompletions, .openAIResponses:
             if let token = effectiveToken, !token.isEmpty {
                 request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             }

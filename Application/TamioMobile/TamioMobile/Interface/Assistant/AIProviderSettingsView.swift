@@ -24,6 +24,8 @@ struct AIProviderSettingsView: View {
     @State private var addSheetContext: AddSheetContext?
     @State private var editingProvider: AIProviderConfig?
     @State private var providerPendingDelete: AIProviderConfig?
+    @State private var showPlanSignOutConfirm = false
+    @StateObject private var planAuth = ChatGPTPlanAuthManager.shared
     @Namespace private var zoomNamespace
 
     private var appleStatus: AppleIntelligenceStatus { .current }
@@ -44,6 +46,7 @@ struct AIProviderSettingsView: View {
     var body: some View {
         List {
             activeOverviewSection
+            chatGPTPlanSection
             appleIntelligenceSection
             if !store.providers.isEmpty {
                 configuredProvidersSection
@@ -141,9 +144,12 @@ struct AIProviderSettingsView: View {
                             .font(.caption.monospaced())
                             .foregroundStyle(.secondary)
                         if !store.hasCredential(for: custom) {
-                            Label("API Key required", systemImage: "exclamationmark.triangle.fill")
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(.orange)
+                            Label(
+                                custom.kind == .chatGPTPlan ? "Sign in with ChatGPT required" : "API Key required",
+                                systemImage: "exclamationmark.triangle.fill"
+                            )
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.orange)
                         }
                     } else {
                         Text(appleStatus.localizedDescription)
@@ -162,6 +168,135 @@ struct AIProviderSettingsView: View {
                 }
             }
             .padding(.vertical, 4)
+        }
+    }
+
+    // MARK: ChatGPT Plan (Sign in with ChatGPT)
+
+    private var chatGPTPlanSection: some View {
+        Section {
+            if planAuth.isSignedIn {
+                HStack(spacing: 12) {
+                    AIProviderBadgeView(kind: .chatGPTPlan, size: .regular)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(planAuth.signedInEmail ?? "ChatGPT")
+                            .font(.body.weight(.medium))
+                            .lineLimit(1)
+                        HStack(spacing: 6) {
+                            Text("Plan usage:")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text(planAuth.planUsageEnabled ? "Enabled" : "Not enabled")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(planAuth.planUsageEnabled ? .green : .orange)
+                        }
+                        if let expires = planAuth.accessTokenExpiresAt {
+                            Text("Token expires \(expires.formatted(date: .abbreviated, time: .shortened))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    if let planProvider = store.chatGPTPlanProvider(),
+                       effectiveSelection == .custom(providerId: planProvider.id)
+                    {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
+
+                if !planAuth.idTokenSignatureVerified {
+                    Label(
+                        "The ID token’s signature could not be verified at sign-in (OpenAI’s signing keys were unreachable). Issuer, audience, expiration and nonce were still checked.",
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if let error = planAuth.lastError {
+                    Label(error, systemImage: "xmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Button {
+                    Task { await planAuth.signIn() }
+                } label: {
+                    Label("Re-login with ChatGPT", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+
+                Button(role: .destructive) {
+                    showPlanSignOutConfirm = true
+                } label: {
+                    Label("Sign Out of ChatGPT", systemImage: "rectangle.portrait.and.arrow.right")
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .alert(
+                    "Sign Out of ChatGPT?",
+                    isPresented: $showPlanSignOutConfirm
+                ) {
+                    Button("Sign Out", role: .destructive) {
+                        if let planProvider = store.chatGPTPlanProvider(),
+                           effectiveSelection == .custom(providerId: planProvider.id)
+                        {
+                            store.selectActive(.appleIntelligence)
+                        }
+                        planAuth.signOut()
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("This removes the saved ChatGPT sign-in, its tokens and its issued client ID from this device’s Keychain. The ChatGPT Plan provider stays listed so you can sign in again.")
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Use your ChatGPT plan instead of an API key. Sign in once with your ChatGPT Team, Plus or Pro account; Tamio then calls the Responses API with your plan’s allowance.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let error = planAuth.lastError {
+                        Label(error, systemImage: "xmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                Button {
+                    Task {
+                        if await planAuth.signIn() {
+                            let provider = store.ensureChatGPTPlanProvider()
+                            store.selectActive(.custom(providerId: provider.id))
+                            _ = try? await store.fetchModels(for: provider)
+                        }
+                    }
+                } label: {
+                    HStack {
+                        Spacer()
+                        if planAuth.isSigningIn {
+                            ProgressView().controlSize(.small)
+                            Text("Waiting for the browser…")
+                        } else {
+                            Text("Continue with ChatGPT")
+                        }
+                        Spacer()
+                    }
+                    .font(.subheadline.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(planAuth.isSigningIn)
+            }
+        } header: {
+            Text("ChatGPT Plan")
+        } footer: {
+            Text("Plan usage counts against your ChatGPT Work / Codex allowance, with a weekly per-app cap set in ChatGPT Settings → Usage. Tamio never sees your ChatGPT conversations, and the sign-in tokens stay in this device’s Keychain.")
         }
     }
 
@@ -262,9 +397,12 @@ struct AIProviderSettingsView: View {
                                     .font(.caption.monospaced())
                                     .foregroundStyle(.secondary)
                                 if !store.hasCredential(for: provider) {
-                                    Label("API Key required", systemImage: "exclamationmark.triangle.fill")
-                                        .font(.caption2)
-                                        .foregroundStyle(.orange)
+                                    Label(
+                                        provider.kind == .chatGPTPlan ? "Sign in with ChatGPT required" : "API Key required",
+                                        systemImage: "exclamationmark.triangle.fill"
+                                    )
+                                    .font(.caption2)
+                                    .foregroundStyle(.orange)
                                 }
                             }
                             Spacer()
@@ -507,24 +645,31 @@ struct AIProviderEditorView: View {
 
                 Toggle("Append /v1 automatically", isOn: $appendV1Suffix)
 
-                HStack(spacing: 8) {
-                    Group {
-                        if showKey {
-                            TextField(kind.requiresAPIKey ? "API Key" : "API Key (Optional)", text: $apiKey)
-                        } else {
-                            SecureField(kind.requiresAPIKey ? "API Key" : "API Key (Optional)", text: $apiKey)
+                if kind == .chatGPTPlan {
+                    Text("No API key needed. Sign in with ChatGPT in the ChatGPT Plan section above — the sign-in supplies the token and the provider uses your plan’s allowance.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    HStack(spacing: 8) {
+                        Group {
+                            if showKey {
+                                TextField(kind.requiresAPIKey ? "API Key" : "API Key (Optional)", text: $apiKey)
+                            } else {
+                                SecureField(kind.requiresAPIKey ? "API Key" : "API Key (Optional)", text: $apiKey)
+                            }
                         }
-                    }
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
 
-                    Button {
-                        showKey.toggle()
-                    } label: {
-                        Image(systemName: showKey ? "eye.slash" : "eye")
-                            .foregroundStyle(.secondary)
+                        Button {
+                            showKey.toggle()
+                        } label: {
+                            Image(systemName: showKey ? "eye.slash" : "eye")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             } header: {
                 Text("Endpoint & Credentials")
