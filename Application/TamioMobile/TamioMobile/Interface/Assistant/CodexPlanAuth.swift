@@ -42,13 +42,21 @@
 //     (service sb.moe.tamio.ai.codex-plan) — never in UserDefaults.
 //     Tokens, codes and verifiers are never logged.
 //
-//  The ID token is checked for issuer, audience (the Codex client ID)
-//  and expiration. Its RS256 signature is NOT verified here: the
-//  token arrives over TLS from the token endpoint in exchange for a
-//  PKCE-bound code, and the account ID extracted from it is only ever
-//  used as a request header value, never as an authentication
-//  decision. (The SIWC flow in ChatGPTPlanAuth.swift does full JWKS
-//  verification for its own ID tokens.)
+//  The ID token is checked for issuer and expiration — but its
+//  audience is deliberately NOT checked against the Codex client ID.
+//  OpenAI's token endpoint does not issue this flow's ID token with
+//  `aud` == app_EMoamEEZ73f0CkXaXp7hrann, so enforcing it rejects a
+//  legitimate sign-in (hit on 2026-11-27: "audience does not match
+//  the Codex client"). This matches Codex CLI ecosystem practice
+//  (anvil_client, CLIProxyAPI, cmux): the token is trusted because it
+//  arrived over TLS from auth.openai.com in exchange for our own
+//  PKCE-bound code, and the only hard requirement is that a
+//  `chatgpt_account_id` is present — it is only ever used as the
+//  ChatGPT-Account-ID request header, never as an authentication
+//  decision. Do NOT re-add an audience check here. (The SIWC flow in
+//  ChatGPTPlanAuth.swift keeps its own strict audience check: that
+//  flow is documented to issue the client_id as audience.)
+//  Its RS256 signature is NOT verified here: the token arrives over
 //
 //  Note on localhost vs 127.0.0.1: the listener binds the port, not a
 //  host — NWListener on a port listens on the loopback interfaces, and
@@ -393,11 +401,11 @@ final class CodexPlanAuthManager: NSObject, ObservableObject {
             let grantedScopes = ((tokens["scope"] as? String) ?? "")
                 .split(separator: " ").map(String.init)
 
-            let (email, subject) = try Self.validateIDToken(idToken)
+            let (email, subject) = try Self.validateIDToken(idToken, accessToken: accessToken)
             guard let accountID = Self.extractAccountID(idToken: idToken, accessToken: accessToken),
                   !accountID.isEmpty
             else {
-                throw CodexPlanError.invalidToken("the sign-in reply contained no ChatGPT account ID")
+                throw CodexPlanError.invalidToken("ChatGPT did not return a chatgpt_account_id for this account (\(Self.diagnosticSummary(idToken: idToken, accessToken: accessToken)))")
             }
             if let existing = account, existing.subject != subject {
                 throw CodexPlanError.invalidToken("the sign-in returned a different ChatGPT account than the one already connected")
@@ -461,27 +469,53 @@ final class CodexPlanAuthManager: NSObject, ObservableObject {
 
     // MARK: Token Claims (payload checks only — see the file header)
 
-    /// Checks the ID token's issuer, audience (the Codex client ID) and
-    /// expiration, and returns (email, sub). Throws on any payload
-    /// failure.
-    private static func validateIDToken(_ idToken: String) throws -> (email: String, subject: String) {
+    /// Checks the ID token's issuer and expiration, and returns
+    /// (email, sub). Throws on any payload failure.
+    ///
+    /// The audience is deliberately NOT checked against the Codex
+    /// client ID — see the file header for why (OpenAI does not issue
+    /// this flow's ID token with `aud` == the Codex client ID; the
+    /// hard requirement is a present `chatgpt_account_id`, enforced
+    /// by the caller). Every failure below carries the checked values
+    /// (issuer, audience as received, account-ID presence) so a
+    /// failed sign-in is diagnosable from the error alone. Token
+    /// values are never included.
+    private static func validateIDToken(_ idToken: String, accessToken: String? = nil) throws -> (email: String, subject: String) {
         guard let payload = decodeJWTPayload(idToken) else {
             throw CodexPlanError.invalidToken("the ID token is not a well-formed JWT")
         }
         guard (payload["iss"] as? String) == Self.issuer else {
-            throw CodexPlanError.invalidToken("unexpected issuer")
+            throw CodexPlanError.invalidToken("unexpected issuer (\(diagnosticSummary(idToken: idToken, accessToken: accessToken)))")
         }
-        guard (payload["aud"] as? String) == Self.clientID else {
-            throw CodexPlanError.invalidToken("audience does not match the Codex client")
-        }
-        guard let expiry = payload["exp"] as? Double, expiry > Date().timeIntervalSince1970 else {
-            throw CodexPlanError.invalidToken("the ID token is expired")
+        // 60s clock-skew margin on expiry.
+        guard let expiry = payload["exp"] as? Double,
+              expiry > Date().timeIntervalSince1970 - 60 else {
+            throw CodexPlanError.invalidToken("the ID token is expired (\(diagnosticSummary(idToken: idToken, accessToken: accessToken)))")
         }
         guard let subject = payload["sub"] as? String, !subject.isEmpty else {
-            throw CodexPlanError.invalidToken("the ID token has no subject")
+            throw CodexPlanError.invalidToken("the ID token has no subject (\(diagnosticSummary(idToken: idToken, accessToken: accessToken)))")
         }
         let email = (payload["email"] as? String) ?? ""
         return (email, subject)
+    }
+
+    /// Token-free summary of a token reply for error messages: the
+    /// issuer and audience exactly as received (audience may be a
+    /// string or an array), and whether a ChatGPT account ID was
+    /// found in either token. Never includes token values.
+    private static func diagnosticSummary(idToken: String, accessToken: String? = nil) -> String {
+        let payload = decodeJWTPayload(idToken)
+        let issuer = payload?["iss"] as? String ?? "missing"
+        let audience: String
+        if let aud = payload?["aud"] as? String {
+            audience = aud
+        } else if let auds = payload?["aud"] as? [String] {
+            audience = auds.joined(separator: ", ")
+        } else {
+            audience = "missing"
+        }
+        let accountID = extractAccountID(idToken: idToken, accessToken: accessToken ?? "")
+        return "issuer: \(issuer), audience: \(audience), account id present: \(accountID == nil ? "no" : "yes")"
     }
 
     /// The ChatGPT account ID, preferring the ID token's
