@@ -387,6 +387,49 @@ nonisolated struct AIProviderCustomIcon: Codable, Hashable, Sendable {
 
 // MARK: - Provider Config
 
+/// Reasoning effort sent as `reasoning: {"effort": ...}` in the
+/// Responses request body. Verified against the official Codex
+/// source (`codex-rs/protocol/src/openai_models.rs`,
+/// `ReasoningEffort`): the Responses API accepts
+/// minimal/low/medium/high/xhigh, and the enum's default is Medium.
+/// The Codex catalog also has per-model defaults (gpt-6.2-astra's
+/// catalog default is Low) and extra display rungs — "max"/"ultra"
+/// — but those are NOT Responses API values: the CLI maps Ultra to
+/// "max" on the wire in `codex-rs/core/src/client.rs`
+/// (`reasoning_effort_for_request`). We send xhigh as the top rung,
+/// which is the Responses API maximum. `.default` omits the
+/// `reasoning` key entirely so the backend applies its own default.
+enum AIReasoningEffort: String, Codable, CaseIterable, Identifiable, Sendable {
+    case `default`
+    case low
+    case medium
+    case high
+    case xhigh
+
+    var id: String { rawValue }
+
+    /// The wire value, or nil when the `reasoning` key must be omitted.
+    var wireValue: String? {
+        switch self {
+        case .default: return nil
+        case .low: return "low"
+        case .medium: return "medium"
+        case .high: return "high"
+        case .xhigh: return "xhigh"
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .default: return String(localized: "Default")
+        case .low: return String(localized: "Low")
+        case .medium: return String(localized: "Medium")
+        case .high: return String(localized: "High")
+        case .xhigh: return String(localized: "Max")
+        }
+    }
+}
+
 nonisolated struct AIProviderConfig: Identifiable, Codable, Hashable, Sendable {
     let id: String
     var name: String
@@ -396,9 +439,19 @@ nonisolated struct AIProviderConfig: Identifiable, Codable, Hashable, Sendable {
     var model: String
     var availableModels: [String]
     var customUserAgent: String?
+    var reasoningEffort: AIReasoningEffort?
     var customIcon: AIProviderCustomIcon?
     var isEnabled: Bool
     var createdAt: Date
+
+    /// The effort actually sent for the plan providers (Codex and
+    /// Sign in with ChatGPT). A provider that never stored a value
+    /// behaves as Medium — the Codex CLI's own default. An explicit
+    /// `.default` still resolves to `.default`, so the caller can
+    /// omit the `reasoning` key.
+    var resolvedReasoningEffort: AIReasoningEffort {
+        reasoningEffort ?? .medium
+    }
 
     init(
         id: String = UUID().uuidString,
@@ -409,6 +462,7 @@ nonisolated struct AIProviderConfig: Identifiable, Codable, Hashable, Sendable {
         model: String? = nil,
         availableModels: [String]? = nil,
         customUserAgent: String? = nil,
+        reasoningEffort: AIReasoningEffort? = nil,
         customIcon: AIProviderCustomIcon? = nil,
         isEnabled: Bool = true,
         createdAt: Date = Date()
@@ -421,6 +475,7 @@ nonisolated struct AIProviderConfig: Identifiable, Codable, Hashable, Sendable {
         self.model = model ?? kind.defaultModel
         self.availableModels = availableModels ?? kind.recommendedModels
         self.customUserAgent = customUserAgent
+        self.reasoningEffort = reasoningEffort
         self.customIcon = customIcon
         self.isEnabled = isEnabled
         self.createdAt = createdAt

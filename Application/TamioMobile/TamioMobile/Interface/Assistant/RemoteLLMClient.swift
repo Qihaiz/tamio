@@ -559,6 +559,16 @@ nonisolated struct RemoteLLMClient: Sendable {
         if let maxTokens {
             payload["max_output_tokens"] = maxTokens
         }
+        // Reasoning effort for the plan providers (Codex and Sign in
+        // with ChatGPT share this Responses path). The Codex CLI sends
+        // `reasoning: {"effort": ...}`; the Responses API accepts
+        // minimal/low/medium/high/xhigh. A provider that never stored
+        // a value sends Medium (the Codex CLI default); an explicit
+        // Default omits the key so the backend applies its own default.
+        if config.kind == .codexPlan || config.kind == .chatGPTPlan,
+           let effort = config.resolvedReasoningEffort.wireValue {
+            payload["reasoning"] = ["effort": effort]
+        }
         if !tools.isEmpty {
             payload["tools"] = tools.map { tool -> [String: Any] in
                 [

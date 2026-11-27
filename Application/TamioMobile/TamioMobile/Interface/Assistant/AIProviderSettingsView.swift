@@ -647,6 +647,7 @@ struct AIProviderEditorView: View {
     @State private var model: String
     @State private var availableModels: [String]
     @State private var customUserAgent: String
+    @State private var reasoningEffort: AIReasoningEffort
     @State private var customIcon: AIProviderCustomIcon?
     @State private var isEnabled: Bool
     @State private var makeActive = true
@@ -669,6 +670,7 @@ struct AIProviderEditorView: View {
         _model = State(initialValue: existing?.model ?? resolved.defaultModel)
         _availableModels = State(initialValue: existing?.mergedModels ?? resolved.recommendedModels)
         _customUserAgent = State(initialValue: existing?.customUserAgent ?? "")
+        _reasoningEffort = State(initialValue: existing?.reasoningEffort ?? .medium)
         _customIcon = State(initialValue: existing?.customIcon)
         _isEnabled = State(initialValue: existing?.isEnabled ?? true)
     }
@@ -693,6 +695,7 @@ struct AIProviderEditorView: View {
             model: model.trimmingCharacters(in: .whitespacesAndNewlines),
             availableModels: availableModels,
             customUserAgent: customUserAgent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : customUserAgent.trimmingCharacters(in: .whitespacesAndNewlines),
+            reasoningEffort: reasoningEffort,
             customIcon: customIcon,
             isEnabled: isEnabled,
             createdAt: existing?.createdAt ?? Date()
@@ -825,6 +828,21 @@ struct AIProviderEditorView: View {
 
                     Button("Browse") { showModelPicker = true }
                         .font(.subheadline.weight(.medium))
+                }
+            }
+
+            if kind == .codexPlan || kind == .chatGPTPlan {
+                Section("Thinking Effort") {
+                    Picker("Thinking Effort", selection: $reasoningEffort) {
+                        ForEach(AIReasoningEffort.allCases) { effort in
+                            Text(effort.displayName).tag(effort)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    Text("Higher effort thinks longer and costs more of your plan allowance.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
