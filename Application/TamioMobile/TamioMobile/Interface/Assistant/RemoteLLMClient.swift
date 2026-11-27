@@ -395,11 +395,14 @@ nonisolated struct RemoteLLMClient: Sendable {
 
     // MARK: - OpenAI Responses API via ChatGPT Plan (SSE)
 
-    /// Streams a Responses API request with the ChatGPT plan access token.
-    /// Plan tokens are refreshed first when they are about to expire, and a
-    /// 401 retries exactly once with a freshly refreshed token. The scope
-    /// check happens up front so a missing plan grant fails with a clear
-    /// message instead of a bare 401/403 from the API.
+    /// Streams a Responses API request with a plan access token.
+    /// For `.chatGPTPlan` the token comes from Sign in with ChatGPT and
+    /// the request goes to api.openai.com; for `.codexPlan` the token
+    /// comes from the Codex sign-in and the request goes to OpenAI's
+    /// first-party Codex backend (chatgpt.com/backend-api/codex) with
+    /// the ChatGPT-Account-ID header. Both refresh first when the
+    /// token is about to expire, and a 401 retries exactly once with a
+    /// freshly refreshed token.
     private func streamResponses(
         config: AIProviderConfig,
         model: String,
@@ -410,6 +413,42 @@ nonisolated struct RemoteLLMClient: Sendable {
         onReasoningDelta: (@Sendable (String) async -> Void)?,
         onTextDelta: @escaping @Sendable (String) async -> Void
     ) async throws -> LLMResponseTurn {
+        if config.kind == .codexPlan {
+            let token = try await CodexPlanAuthManager.shared.validAccessToken()
+            let accountID = try await CodexPlanAuthManager.shared.validAccountID()
+            do {
+                return try await runResponsesStream(
+                    config: config,
+                    model: model,
+                    token: token,
+                    accountID: accountID,
+                    systemPrompt: systemPrompt,
+                    messages: messages,
+                    tools: tools,
+                    maxTokens: maxTokens,
+                    onReasoningDelta: onReasoningDelta,
+                    onTextDelta: onTextDelta
+                )
+            } catch let error as RemoteLLMError {
+                guard case .httpError(let code, _) = error, code == 401 else {
+                    throw error
+                }
+                let refreshed = try await CodexPlanAuthManager.shared.refreshAccessToken()
+                let refreshedAccountID = try await CodexPlanAuthManager.shared.validAccountID()
+                return try await runResponsesStream(
+                    config: config,
+                    model: model,
+                    token: refreshed,
+                    accountID: refreshedAccountID,
+                    systemPrompt: systemPrompt,
+                    messages: messages,
+                    tools: tools,
+                    maxTokens: maxTokens,
+                    onReasoningDelta: onReasoningDelta,
+                    onTextDelta: onTextDelta
+                )
+            }
+        }
         let token = try await ChatGPTPlanAuthManager.shared.validAccessToken()
         do {
             return try await runResponsesStream(
@@ -446,6 +485,7 @@ nonisolated struct RemoteLLMClient: Sendable {
         config: AIProviderConfig,
         model: String,
         token: String,
+        accountID: String? = nil,
         systemPrompt: String,
         messages: [LLMConversationTurn],
         tools: [LLMToolSchema],
@@ -523,6 +563,11 @@ nonisolated struct RemoteLLMClient: Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        // Codex backend only: the signed-in ChatGPT account. The SIWC
+        // flow leaves this nil and talks to api.openai.com instead.
+        if let accountID, !accountID.isEmpty {
+            request.setValue(accountID, forHTTPHeaderField: "ChatGPT-Account-ID")
+        }
         if let ua = config.customUserAgent?.trimmingCharacters(in: .whitespacesAndNewlines), !ua.isEmpty {
             request.setValue(ua, forHTTPHeaderField: "User-Agent")
         }

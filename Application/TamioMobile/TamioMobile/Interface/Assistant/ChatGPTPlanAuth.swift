@@ -137,7 +137,12 @@ private final class ChatGPTPlanResumeOnce: @unchecked Sendable {
 // @unchecked Sendable: every mutable field is only touched under `lock`
 // (the listener itself is also only ever read through it), except the
 // immutable dispatch queue.
-private final class ChatGPTPlanLoopbackServer: @unchecked Sendable {
+//
+// Internal (not private) so the Codex sign-in in CodexPlanAuth.swift can
+// reuse the same listener: the Codex redirect is fixed to
+// localhost:1455, so it calls `start(on:)` with that exact port instead
+// of the 1455 → 54321 → ephemeral fallback in `start()`.
+final class ChatGPTPlanLoopbackServer: @unchecked Sendable {
     struct Callback: Sendable {
         var code: String?
         var state: String?
@@ -168,7 +173,10 @@ private final class ChatGPTPlanLoopbackServer: @unchecked Sendable {
         throw ChatGPTPlanError.listenerFailed("could not bind 127.0.0.1 (tried 1455, 54321 and an ephemeral port)")
     }
 
-    private func start(on port: NWEndpoint.Port) async throws -> Int {
+    /// Starts listening on one exact port (used by the Codex sign-in,
+    /// whose redirect is fixed to localhost:1455). Internal so
+    /// CodexPlanAuth.swift can bind that port directly.
+    func start(on port: NWEndpoint.Port) async throws -> Int {
         let parameters = NWParameters.tcp
         parameters.allowLocalEndpointReuse = true
         let listener = try NWListener(using: parameters, on: port)

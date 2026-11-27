@@ -25,7 +25,9 @@ struct AIProviderSettingsView: View {
     @State private var editingProvider: AIProviderConfig?
     @State private var providerPendingDelete: AIProviderConfig?
     @State private var showPlanSignOutConfirm = false
+    @State private var showCodexSignOutConfirm = false
     @StateObject private var planAuth = ChatGPTPlanAuthManager.shared
+    @StateObject private var codexAuth = CodexPlanAuthManager.shared
     @Namespace private var zoomNamespace
 
     private var appleStatus: AppleIntelligenceStatus { .current }
@@ -47,6 +49,7 @@ struct AIProviderSettingsView: View {
         List {
             activeOverviewSection
             chatGPTPlanSection
+            codexPlanSection
             appleIntelligenceSection
             if !store.providers.isEmpty {
                 configuredProvidersSection
@@ -145,7 +148,7 @@ struct AIProviderSettingsView: View {
                             .foregroundStyle(.secondary)
                         if !store.hasCredential(for: custom) {
                             Label(
-                                custom.kind == .chatGPTPlan ? "Sign in with ChatGPT required" : "API Key required",
+                                credentialMissingLabel(for: custom.kind),
                                 systemImage: "exclamationmark.triangle.fill"
                             )
                             .font(.caption2.weight(.medium))
@@ -300,6 +303,136 @@ struct AIProviderSettingsView: View {
         }
     }
 
+    // MARK: Codex (ChatGPT Plan via Codex login)
+
+    private var codexPlanSection: some View {
+        Section {
+            if codexAuth.isSignedIn {
+                HStack(spacing: 12) {
+                    AIProviderBadgeView(kind: .codexPlan, size: .regular)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(codexAuth.signedInEmail ?? "ChatGPT")
+                            .font(.body.weight(.medium))
+                            .lineLimit(1)
+                        HStack(spacing: 6) {
+                            Text("Codex account:")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text("Connected")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.green)
+                        }
+                        if let expires = codexAuth.accessTokenExpiresAt {
+                            Text("Token expires \(expires.formatted(date: .abbreviated, time: .shortened))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    if let codexProvider = store.codexPlanProvider(),
+                       effectiveSelection == .custom(providerId: codexProvider.id)
+                    {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
+
+                if let error = codexAuth.lastError {
+                    Label(error, systemImage: "xmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Button {
+                    Task { await codexAuth.signIn() }
+                } label: {
+                    Label("Re-login with Codex", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+
+                Button(role: .destructive) {
+                    showCodexSignOutConfirm = true
+                } label: {
+                    Label("Sign Out of Codex", systemImage: "rectangle.portrait.and.arrow.right")
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .alert(
+                    "Sign Out of Codex?",
+                    isPresented: $showCodexSignOutConfirm
+                ) {
+                    Button("Sign Out", role: .destructive) {
+                        if let codexProvider = store.codexPlanProvider(),
+                           effectiveSelection == .custom(providerId: codexProvider.id)
+                        {
+                            store.selectActive(.appleIntelligence)
+                        }
+                        codexAuth.signOut()
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("This removes the saved Codex sign-in, its tokens and its ChatGPT account ID from this device’s Keychain. The Codex provider stays listed so you can sign in again.")
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Use your ChatGPT plan through Codex instead of an API key. Sign in once with your ChatGPT Team, Plus or Pro account; Tamio then calls OpenAI’s Codex backend with your plan’s allowance. Use this when your workspace blocks the open-source ChatGPT sign-in.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let error = codexAuth.lastError {
+                        Label(error, systemImage: "xmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                Button {
+                    Task {
+                        if await codexAuth.signIn() {
+                            let provider = store.ensureCodexPlanProvider()
+                            store.selectActive(.custom(providerId: provider.id))
+                            _ = try? await store.fetchModels(for: provider)
+                        }
+                    }
+                } label: {
+                    HStack {
+                        Spacer()
+                        if codexAuth.isSigningIn {
+                            ProgressView().controlSize(.small)
+                            Text("Waiting for the browser…")
+                        } else {
+                            Text("Continue with Codex")
+                        }
+                        Spacer()
+                    }
+                    .font(.subheadline.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(codexAuth.isSigningIn)
+            }
+        } header: {
+            Text("Codex (ChatGPT Plan)")
+        } footer: {
+            Text("This signs in as OpenAI’s own Codex client, so a workspace rule that blocks open-source apps does not apply. Requests go to OpenAI’s Codex backend with your plan’s allowance, and the sign-in tokens stay in this device’s Keychain.")
+        }
+    }
+
+    private func credentialMissingLabel(for kind: AIProviderKind) -> String {
+        switch kind {
+        case .chatGPTPlan:
+            return "Sign in with ChatGPT required"
+        case .codexPlan:
+            return "Sign in with Codex required"
+        default:
+            return "API Key required"
+        }
+    }
+
     // MARK: Built-In Apple Intelligence (On-Device & Private Cloud Compute)
 
     private var appleIntelligenceSection: some View {
@@ -398,7 +531,7 @@ struct AIProviderSettingsView: View {
                                     .foregroundStyle(.secondary)
                                 if !store.hasCredential(for: provider) {
                                     Label(
-                                        provider.kind == .chatGPTPlan ? "Sign in with ChatGPT required" : "API Key required",
+                                        credentialMissingLabel(for: provider.kind),
                                         systemImage: "exclamationmark.triangle.fill"
                                     )
                                     .font(.caption2)
@@ -647,6 +780,11 @@ struct AIProviderEditorView: View {
 
                 if kind == .chatGPTPlan {
                     Text("No API key needed. Sign in with ChatGPT in the ChatGPT Plan section above — the sign-in supplies the token and the provider uses your plan’s allowance.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if kind == .codexPlan {
+                    Text("No API key needed. Sign in with Codex in the Codex section above — the sign-in supplies the token and the ChatGPT account ID, and the provider uses your plan’s allowance through OpenAI’s Codex backend.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

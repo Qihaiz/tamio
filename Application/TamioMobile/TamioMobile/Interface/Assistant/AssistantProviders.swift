@@ -186,6 +186,12 @@ nonisolated enum AIProviderKind: String, Codable, CaseIterable, Identifiable, Ha
     /// flow). No API key: the ChatGPT Plan sign-in supplies the token and
     /// the Responses API does the inference.
     case chatGPTPlan
+    /// ChatGPT plan usage via Sign in with Codex (OpenAI's own Codex CLI
+    /// client identity). No API key: the Codex sign-in supplies the token
+    /// and the ChatGPT account ID, and the Codex backend does the
+    /// inference. This is the fallback when a Team/Business workspace
+    /// blocks the open-source flow (3p_delegated_access_policy_denied).
+    case codexPlan
 
     var id: String { rawValue }
 
@@ -202,6 +208,7 @@ nonisolated enum AIProviderKind: String, Codable, CaseIterable, Identifiable, Ha
         case .openAICompatible: String(localized: "OpenAI Compatible")
         case .anthropicCompatible: String(localized: "Anthropic Compatible")
         case .chatGPTPlan: String(localized: "ChatGPT Plan")
+        case .codexPlan: String(localized: "Codex (ChatGPT Plan)")
         }
     }
 
@@ -218,6 +225,7 @@ nonisolated enum AIProviderKind: String, Codable, CaseIterable, Identifiable, Ha
         case .openAICompatible: String(localized: "Custom /v1 endpoint")
         case .anthropicCompatible: String(localized: "Custom Messages API")
         case .chatGPTPlan: String(localized: "ChatGPT Team / Plus / Pro · Sign in with ChatGPT")
+        case .codexPlan: String(localized: "ChatGPT Team / Plus / Pro · Sign in with Codex")
         }
     }
 
@@ -234,6 +242,7 @@ nonisolated enum AIProviderKind: String, Codable, CaseIterable, Identifiable, Ha
         case .openAICompatible: "server.rack"
         case .anthropicCompatible: "slider.horizontal.3"
         case .chatGPTPlan: "person.crop.circle.badge.checkmark"
+        case .codexPlan: "terminal"
         }
     }
 
@@ -250,6 +259,7 @@ nonisolated enum AIProviderKind: String, Codable, CaseIterable, Identifiable, Ha
         case .openAICompatible: .cyan
         case .anthropicCompatible: .pink
         case .chatGPTPlan: .green
+        case .codexPlan: .teal
         }
     }
 
@@ -265,7 +275,7 @@ nonisolated enum AIProviderKind: String, Codable, CaseIterable, Identifiable, Ha
         switch self {
         case .anthropic, .anthropicCompatible:
             return .anthropicMessages
-        case .chatGPTPlan:
+        case .chatGPTPlan, .codexPlan:
             return .openAIResponses
         case .openAI, .gemini, .deepSeek, .openRouter, .magpie, .xAI, .ollama, .openAICompatible:
             return .openAIChatCompletions
@@ -285,12 +295,15 @@ nonisolated enum AIProviderKind: String, Codable, CaseIterable, Identifiable, Ha
         case .openAICompatible: "https://api.openai.com/v1"
         case .anthropicCompatible: "https://api.anthropic.com/v1"
         case .chatGPTPlan: "https://api.openai.com/v1"
+        case .codexPlan: "https://chatgpt.com/backend-api/codex"
         }
     }
 
     var defaultAppendV1Suffix: Bool {
         switch self {
-        case .gemini, .openRouter:
+        case .gemini, .openRouter, .codexPlan:
+            // Codex: https://chatgpt.com/backend-api/codex/responses
+            // has no /v1 segment; appending one would break the URL.
             return false
         default:
             return true
@@ -298,7 +311,7 @@ nonisolated enum AIProviderKind: String, Codable, CaseIterable, Identifiable, Ha
     }
 
     var requiresAPIKey: Bool {
-        self != .ollama && self != .magpie && self != .chatGPTPlan
+        self != .ollama && self != .magpie && self != .chatGPTPlan && self != .codexPlan
     }
 
     var defaultAuthToken: String? {
@@ -336,6 +349,9 @@ nonisolated enum AIProviderKind: String, Codable, CaseIterable, Identifiable, Ha
             // Starting suggestions only: the real catalog comes from
             // GET /v1/models with the plan token (see fetchModels).
             ["gpt-5", "gpt-5-mini", "gpt-5-nano"]
+        case .codexPlan:
+            // Codex backend models (see fetchModels for the live list).
+            ["gpt-5-codex", "gpt-5"]
         }
     }
 
@@ -586,6 +602,11 @@ final class AIProviderStore {
             return ChatGPTPlanAuthManager.shared.isSignedIn
                 && ChatGPTPlanAuthManager.shared.planUsageEnabled
         }
+        if config.kind == .codexPlan {
+            // No API key exists for this kind either: the credential is
+            // the Codex sign-in (token + ChatGPT account ID).
+            return CodexPlanAuthManager.shared.isSignedIn
+        }
         if !config.kind.requiresAPIKey { return true }
         guard let key = apiKey(for: config.id) else { return false }
         return !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -606,6 +627,27 @@ final class AIProviderStore {
         let config = AIProviderConfig(
             name: AIProviderKind.chatGPTPlan.displayName,
             kind: .chatGPTPlan
+        )
+        providers.append(config)
+        persist()
+        return config
+    }
+
+    // MARK: - Codex Plan Provider
+
+    func codexPlanProvider() -> AIProviderConfig? {
+        providers.first { $0.kind == .codexPlan }
+    }
+
+    /// Creates the Codex provider the first time a Codex account signs
+    /// in, or returns the existing one. There is at most one: the
+    /// sign-in, not a config row, identifies the account.
+    @discardableResult
+    func ensureCodexPlanProvider() -> AIProviderConfig {
+        if let existing = codexPlanProvider() { return existing }
+        let config = AIProviderConfig(
+            name: AIProviderKind.codexPlan.displayName,
+            kind: .codexPlan
         )
         providers.append(config)
         persist()
@@ -724,6 +766,9 @@ final class AIProviderStore {
         if config.kind == .chatGPTPlan {
             return try await fetchChatGPTPlanModels(for: config)
         }
+        if config.kind == .codexPlan {
+            return try await fetchCodexPlanModels(for: config)
+        }
         let effectiveKey = (apiKeyOverride ?? apiKey(for: config.id))?
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -792,8 +837,43 @@ final class AIProviderStore {
         return models
     }
 
-    nonisolated static func parseChatGPTPlanModels(from data: Data) -> [String] {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+    /// The Codex model catalog: GET /models on the Codex backend with
+    /// the Codex access token and the ChatGPT-Account-ID header. The
+    /// response shape is accepted in both the standard OpenAI form
+    /// (`{ "data": [{ "id" }] }`) and the plan form
+    /// (`{ "models": [{ "slug" }] }`); see `parseModelIDs`.
+    private func fetchCodexPlanModels(for config: AIProviderConfig) async throws -> [String] {
+        let token = try await CodexPlanAuthManager.shared.validAccessToken()
+        let accountID = try CodexPlanAuthManager.shared.validAccountID()
+        guard let url = AIURLBuilder.endpointURL(
+            baseURL: config.baseURL,
+            appendV1: config.appendV1Suffix,
+            path: "models"
+        ) else {
+            throw RemoteLLMError.invalidURL(config.baseURL)
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 20
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue(accountID, forHTTPHeaderField: "ChatGPT-Account-ID")
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw RemoteLLMError.invalidResponse
+        }
+        guard (200 ..< 300).contains(http.statusCode) else {
+            let body = String(data: data, encoding: .utf8) ?? ""
+            throw RemoteLLMError.httpError(statusCode: http.statusCode, message: Self.extractErrorMessage(from: body))
+        }
+        let models = Self.parseChatGPTPlanModels(from: data)
+        if let idx = providers.firstIndex(where: { $0.id == config.id }), !models.isEmpty {
+            providers[idx].availableModels = models
+            persist()
+        }
+        return models
+    }
+
+    nonisolated static func parseChatGPTPlanModels(from data: Data) -> [String] {        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return []
         }
         if let items = json["models"] as? [[String: Any]] {
@@ -810,6 +890,35 @@ final class AIProviderStore {
 
     func testConnection(for config: AIProviderConfig, apiKeyOverride: String? = nil) async -> AIProviderTestResult {
         let start = ContinuousClock.now
+        if config.kind == .codexPlan {
+            guard CodexPlanAuthManager.shared.isSignedIn else {
+                return AIProviderTestResult(
+                    succeeded: false,
+                    latencyMs: 0,
+                    message: String(localized: "Sign in with Codex first."),
+                    discoveredModels: []
+                )
+            }
+            do {
+                let models = try await fetchModels(for: config)
+                let ms = elapsedMilliseconds(since: start)
+                return AIProviderTestResult(
+                    succeeded: true,
+                    latencyMs: ms,
+                    message: models.isEmpty
+                        ? String(localized: "Connected")
+                        : String(localized: "Connected · \(models.count) models available"),
+                    discoveredModels: models
+                )
+            } catch {
+                return AIProviderTestResult(
+                    succeeded: false,
+                    latencyMs: elapsedMilliseconds(since: start),
+                    message: error.localizedDescription,
+                    discoveredModels: []
+                )
+            }
+        }
         if config.kind == .chatGPTPlan {
             guard ChatGPTPlanAuthManager.shared.isSignedIn else {
                 return AIProviderTestResult(

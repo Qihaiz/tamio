@@ -16,6 +16,7 @@
 		0B9CB44989100B557CFDF751 /* TamioSessionAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9584CB384EE3A519BFF9CFD /* TamioSessionAttributes.swift */; };
 		106E708FE7849CEBD71CFDBE /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 3ECD267FE035490B7295B47E /* PrivacyInfo.xcprivacy */; };
 		14F61D99B310A894DC46480F /* ChatGPTPlanAuth.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C27155D2832C5B778F3241A /* ChatGPTPlanAuth.swift */; };
+		BAF4210265F06483D879F4D6 /* CodexPlanAuth.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38606CFE42B4975C3DEB3E56 /* CodexPlanAuth.swift */; };
 		15E643D84D1EF6BB7292C03F /* RemoteLLMClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE788769E801382E3EE0BA96 /* RemoteLLMClient.swift */; };
 		19985D85210097B98B082879 /* ServerAssistant.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCC8DE0662E1FE7BE858F105 /* ServerAssistant.swift */; };
 		1E8EE0A8F4DC6EBCD0BD4374 /* AIProviderIconView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B203397BE2C3534F271516D2 /* AIProviderIconView.swift */; };
@@ -132,6 +133,7 @@
 		17422EF7A536531F729316F0 /* EULA */ = {isa = PBXFileReference; lastKnownFileType = text; path = EULA; sourceTree = "<group>"; };
 		19F73F2B60E3EBA5985DCA5E /* MonitorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MonitorView.swift; sourceTree = "<group>"; };
 		1C27155D2832C5B778F3241A /* ChatGPTPlanAuth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatGPTPlanAuth.swift; sourceTree = "<group>"; };
+		38606CFE42B4975C3DEB3E56 /* CodexPlanAuth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexPlanAuth.swift; sourceTree = "<group>"; };
 		20FAF14052D52D7E046C5CF0 /* SPIndicator */ = {isa = PBXFileReference; lastKnownFileType = folder; name = SPIndicator; path = ../../Foundation/SPIndicator; sourceTree = SOURCE_ROOT; };
 		22820C7DA41DD51F5BA8EF00 /* AboutView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AboutView.swift; sourceTree = "<group>"; };
 		2520C07CB5D78A5BDEB9373C /* SessionActivityController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionActivityController.swift; sourceTree = "<group>"; };
@@ -339,6 +341,7 @@
 				09D3F99295DA05C792A7839D /* AssistantProviders.swift */,
 				796B44E3EFE681F0589A5DCA /* AssistantView.swift */,
 				1C27155D2832C5B778F3241A /* ChatGPTPlanAuth.swift */,
+				38606CFE42B4975C3DEB3E56 /* CodexPlanAuth.swift */,
 				AD1718F9FF7F677CDF904E10 /* ConversationHistoryView.swift */,
 				BE788769E801382E3EE0BA96 /* RemoteLLMClient.swift */,
 				BCC8DE0662E1FE7BE858F105 /* ServerAssistant.swift */,
@@ -668,6 +671,7 @@
 				E085E73BEB74C177AF533C94 /* AssistantView.swift in Sources */,
 				DBCC1BCFB1FD07CB437AA9E8 /* BackupTransferView.swift in Sources */,
 				14F61D99B310A894DC46480F /* ChatGPTPlanAuth.swift in Sources */,
+				BAF4210265F06483D879F4D6 /* CodexPlanAuth.swift in Sources */,
 				708ADFDE878FF809811ED19F /* ContentView.swift in Sources */,
 				B44A2F68C27AA3EE84468421 /* ConversationHistoryView.swift in Sources */,
 				A38D5E1D15B48C1DA67A7F4D /* DoubleConfirm.swift in Sources */,
