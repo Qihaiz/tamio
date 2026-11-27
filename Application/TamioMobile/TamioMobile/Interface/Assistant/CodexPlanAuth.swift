@@ -73,6 +73,24 @@ import SafariServices
 import Security
 import UIKit
 
+// MARK: - Codex Backend Version
+
+/// The Codex CLI version Tamio advertises to the Codex backend.
+/// The backend REQUIRES `client_version` as a query parameter on
+/// /models — without it the call always fails with HTTP 400
+/// "Field required" (hit 2026-11-27) — and it gates model visibility
+/// on the value: 0.154.0 returned 6 SKUs, 0.171.0 (current
+/// @openai/codex npm latest, measured 2026-11-20) returns 12 SKUs
+/// including gpt-6.1-sol/terra and gpt-6.2-astra/sol. Bump this when a
+/// newly released model does not appear in the list; track npm
+/// @openai/codex latest. It is also sent on /responses, mirroring the
+/// Codex CLI, which advertises its version on every chatgpt.com call.
+let codexClientVersion = "0.171.0"
+
+/// Originator value the Codex CLI sends on its chatgpt.com calls
+/// (also sent as an `originator` query parameter on authorize).
+let codexOriginator = "codex_cli_rs"
+
 // MARK: - Errors
 
 nonisolated enum CodexPlanError: LocalizedError, Sendable {

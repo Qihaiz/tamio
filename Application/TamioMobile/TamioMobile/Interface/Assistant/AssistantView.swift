@@ -243,6 +243,7 @@ struct AssistantView: View {
             if let active = activeCustomProvider {
                 AIModelPickerSheet(
                     providerName: active.name,
+                    kind: active.kind,
                     iconSource: AIProviderIconSource.from(provider: active),
                     selectedModel: Binding(
                         get: { assistant.activeModelLabel(for: activeConversation.id) },

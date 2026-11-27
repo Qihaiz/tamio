@@ -894,6 +894,7 @@ struct AIProviderEditorView: View {
         .sheet(isPresented: $showModelPicker) {
             AIModelPickerSheet(
                 providerName: name.isEmpty ? kind.displayName : name,
+                kind: kind,
                 iconSource: currentIconSource,
                 selectedModel: $model,
                 availableModels: $availableModels,
@@ -930,6 +931,11 @@ struct AIProviderEditorView: View {
             availableModels = result.discoveredModels
             if model.isEmpty, let first = result.discoveredModels.first {
                 model = first
+            } else if kind == .codexPlan, !result.discoveredModels.contains(model) {
+                // The stored model was retired (e.g. gpt-5-codex):
+                // move the selection to the current flagship instead
+                // of leaving a dead model selected.
+                model = result.discoveredModels.first(where: { $0 == AIProviderKind.codexPlan.defaultModel }) ?? result.discoveredModels[0]
             }
         }
     }
@@ -954,6 +960,7 @@ struct AIModelPickerSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let providerName: String
+    let kind: AIProviderKind
     var iconSource: AIProviderIconSource = .appleIntelligence
     @Binding var selectedModel: String
     @Binding var availableModels: [String]
@@ -1164,6 +1171,12 @@ struct AIModelPickerSheet: View {
             let fetched = try await onRefreshModels()
             if !fetched.isEmpty {
                 availableModels = fetched
+                if kind == .codexPlan, !fetched.contains(selectedModel) {
+                    // The selected model was retired (e.g. gpt-5-codex):
+                    // move the selection to the current flagship instead
+                    // of leaving a dead model checked.
+                    selectedModel = fetched.first(where: { $0 == AIProviderKind.codexPlan.defaultModel }) ?? fetched[0]
+                }
                 statusMessage = String(localized: "Fetched \(fetched.count) models")
             } else {
                 statusMessage = String(localized: "Provider returned no models")

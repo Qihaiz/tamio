@@ -501,6 +501,20 @@ nonisolated struct RemoteLLMClient: Sendable {
             throw RemoteLLMError.invalidURL(config.baseURL)
         }
 
+        // Codex backend only: advertise the client version on the URL
+        // (mirrors the Codex CLI, which sends client_version on every
+        // chatgpt.com call; /models requires it and gates model
+        // visibility on it — see codexClientVersion). The SIWC flow
+        // talks to api.openai.com and must not get it.
+        let requestURL: URL
+        if config.kind == .codexPlan,
+           var components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            components.queryItems = [URLQueryItem(name: "client_version", value: codexClientVersion)]
+            requestURL = components.url ?? url
+        } else {
+            requestURL = url
+        }
+
         // Responses API input items. Assistant tool calls become
         // function_call items and their results become
         // function_call_output items with the same call_id, so a
@@ -557,7 +571,7 @@ nonisolated struct RemoteLLMClient: Sendable {
             payload["tool_choice"] = "auto"
         }
 
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: requestURL)
         request.httpMethod = "POST"
         request.timeoutInterval = 300
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -567,6 +581,10 @@ nonisolated struct RemoteLLMClient: Sendable {
         // flow leaves this nil and talks to api.openai.com instead.
         if let accountID, !accountID.isEmpty {
             request.setValue(accountID, forHTTPHeaderField: "ChatGPT-Account-ID")
+        }
+        // Codex backend only: the originator the Codex CLI sends.
+        if config.kind == .codexPlan {
+            request.setValue(codexOriginator, forHTTPHeaderField: "originator")
         }
         if let ua = config.customUserAgent?.trimmingCharacters(in: .whitespacesAndNewlines), !ua.isEmpty {
             request.setValue(ua, forHTTPHeaderField: "User-Agent")

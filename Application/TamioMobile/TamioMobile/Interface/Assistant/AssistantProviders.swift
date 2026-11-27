@@ -350,8 +350,14 @@ nonisolated enum AIProviderKind: String, Codable, CaseIterable, Identifiable, Ha
             // GET /v1/models with the plan token (see fetchModels).
             ["gpt-5", "gpt-5-mini", "gpt-5-nano"]
         case .codexPlan:
-            // Codex backend models (see fetchModels for the live list).
-            ["gpt-5-codex", "gpt-5"]
+            // Codex backend models, verified 2026-11-27 against the
+            // live catalog (kano-proxy mirror of the Codex client
+            // models, as returned with client_version 0.171.0). The
+            // 5.x models (gpt-5-codex, gpt-5) are retired. Starting
+            // suggestions / offline fallback only: the real catalog
+            // comes from GET /models with the plan token (see
+            // fetchModels), and gpt-6.2-astra is the current flagship.
+            ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"]
         }
     }
 
@@ -845,11 +851,17 @@ final class AIProviderStore {
     private func fetchCodexPlanModels(for config: AIProviderConfig) async throws -> [String] {
         let token = try await CodexPlanAuthManager.shared.validAccessToken()
         let accountID = try CodexPlanAuthManager.shared.validAccountID()
-        guard let url = AIURLBuilder.endpointURL(
+        guard let baseURL = AIURLBuilder.endpointURL(
             baseURL: config.baseURL,
             appendV1: config.appendV1Suffix,
             path: "models"
-        ) else {
+        ), var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
+            throw RemoteLLMError.invalidURL(config.baseURL)
+        }
+        // The Codex backend requires client_version on /models and
+        // gates model visibility on it (see codexClientVersion).
+        components.queryItems = [URLQueryItem(name: "client_version", value: codexClientVersion)]
+        guard let url = components.url else {
             throw RemoteLLMError.invalidURL(config.baseURL)
         }
         var request = URLRequest(url: url)
@@ -857,6 +869,7 @@ final class AIProviderStore {
         request.timeoutInterval = 20
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue(accountID, forHTTPHeaderField: "ChatGPT-Account-ID")
+        request.setValue(codexOriginator, forHTTPHeaderField: "originator")
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw RemoteLLMError.invalidResponse
@@ -868,6 +881,14 @@ final class AIProviderStore {
         let models = Self.parseChatGPTPlanModels(from: data)
         if let idx = providers.firstIndex(where: { $0.id == config.id }), !models.isEmpty {
             providers[idx].availableModels = models
+            // A stored model retired by OpenAI (e.g. gpt-5-codex) must
+            // not stay selected once the live catalog is known: fall
+            // back to the current flagship when it is listed, else
+            // the first catalog entry. Only this picker default
+            // changes; nothing else in the stored config is rewritten.
+            if !models.contains(providers[idx].model) {
+                providers[idx].model = models.first(where: { $0 == AIProviderKind.codexPlan.defaultModel }) ?? models[0]
+            }
             persist()
         }
         return models
